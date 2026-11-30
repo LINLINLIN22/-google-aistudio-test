@@ -24,7 +24,7 @@ import { QuizQuestion, UserAnswerRecord } from '../types/quiz';
 import { MathMarkdownViewer } from './MathMarkdownViewer';
 import { MathToolbar } from './MathToolbar';
 import { HintPanel } from './HintPanel';
-import { checkAnswerEquivalence } from '../utils/mathParser';
+import { checkAnswerEquivalence, renderLatexSafe } from '../utils/mathParser';
 
 interface QuizCardProps {
   question: QuizQuestion;
@@ -60,22 +60,65 @@ export const QuizCard: React.FC<QuizCardProps> = ({
   const [workspaceMode, setWorkspaceMode] = useState<'split' | 'editor' | 'preview'>('split');
   const [userNote, setUserNote] = useState<string>(record?.reviewNotes || '');
   const [showHintModal, setShowHintModal] = useState<boolean>(false);
+  const [showWrongModal, setShowWrongModal] = useState<boolean>(false);
   const [showSidebarHints, setShowSidebarHints] = useState<boolean>(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const answerInputRef = useRef<HTMLInputElement | null>(null);
+  const wrongConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevQuestionIdRef = useRef<string>(question.id);
 
-  // Sync state if question changes
+  // Sync state ONLY when switching to a different question (prevents resetting feedback on record update)
   useEffect(() => {
-    setUserInput(
-      record?.userMarkdown || `### 計算推導步驟：\n\n- 給定算式：$$${question.mathExpression}$$\n- 化簡：\n\n答案 = `
-    );
-    setUnlockedHintLevel(record?.hintsUsedCount || 0);
-    setHasEvaluated(record?.isCorrect || false);
-    setIsCorrect(record?.isCorrect || false);
-    setUserNote(record?.reviewNotes || '');
-    setAnswerValue('');
-    setShowHintModal(false);
-  }, [question.id, record]);
+    if (prevQuestionIdRef.current !== question.id) {
+      prevQuestionIdRef.current = question.id;
+      setUserInput(
+        record?.userMarkdown || `### 計算推導步驟：\n\n- 給定算式：$$${question.mathExpression}$$\n- 化簡：\n\n答案 = `
+      );
+      setUnlockedHintLevel(record?.hintsUsedCount || 0);
+      setHasEvaluated(record?.isCorrect || false);
+      setIsCorrect(record?.isCorrect || false);
+      setUserNote(record?.reviewNotes || '');
+      setAnswerValue('');
+      setShowHintModal(false);
+      setShowWrongModal(false);
+    }
+  }, [question.id, question.mathExpression, record]);
+
+  const handleDismissWrongModal = () => {
+    setShowWrongModal(false);
+    setHasEvaluated(false);
+    setTimeout(() => {
+      answerInputRef.current?.focus();
+    }, 10);
+  };
+
+  // Allow pressing Enter (or Escape) to close the wrong-answer modal after a short guard delay
+  // so the Enter keypress that submitted the form does not immediately dismiss it.
+  useEffect(() => {
+    if (!showWrongModal) return;
+
+    let active = false;
+    const armTimer = setTimeout(() => {
+      active = true;
+      wrongConfirmBtnRef.current?.focus();
+    }, 60);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!active) return;
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleDismissWrongModal();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      clearTimeout(armTimer);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [showWrongModal]);
 
   const handleInsertSnippet = (snippet: string) => {
     const textarea = textareaRef.current;
@@ -117,12 +160,16 @@ export const QuizCard: React.FC<QuizCardProps> = ({
     else if (unlockedHintLevel >= 4) score = Math.round(score * 0.4);
 
     if (correct) {
+      setShowWrongModal(false);
       confetti({
         particleCount: 70,
         spread: 60,
         origin: { y: 0.6 },
         colors: ['#38bdf8', '#818cf8', '#34d399', '#fbbf24'],
       });
+    } else {
+      answerInputRef.current?.blur();
+      setShowWrongModal(true);
     }
 
     onRecordAttempt(
@@ -357,6 +404,7 @@ export const QuizCard: React.FC<QuizCardProps> = ({
                   計算結果：
                 </span>
                 <input
+                  ref={answerInputRef}
                   type="text"
                   value={answerValue}
                   onChange={(e) => setAnswerValue(e.target.value)}
@@ -402,17 +450,35 @@ export const QuizCard: React.FC<QuizCardProps> = ({
                   <XCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
                 )}
                 <div className="flex-1 text-xs">
-                  <div className="font-bold text-sm mb-0.5">
-                    {isCorrect ? '🎉 答對了！計算完全正確！' : '🤔 計算結果有微小偏差，再試算一次！'}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-bold text-sm mb-0.5">
+                      {isCorrect ? '🎉 答對了！計算完全正確！' : '🤔 計算結果有微小偏差，再試算一次！'}
+                    </div>
+                    {!isCorrect && (
+                      <button
+                        type="button"
+                        onClick={handleDismissWrongModal}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                      >
+                        確定
+                      </button>
+                    )}
                   </div>
                   <div>
                     {isCorrect ? (
                       <span>
-                        正確答案為 <strong className="text-amber-400 font-mono">${question.standardAnswerLatex}$</strong>。已獲得 <strong className="text-amber-400 font-mono">+{question.xpReward} XP</strong>，此題紀錄已儲存至複習庫中。
+                        正確答案為{' '}
+                        <span
+                          className="inline-block px-1 text-amber-300 font-semibold align-middle"
+                          dangerouslySetInnerHTML={{
+                            __html: renderLatexSafe(question.standardAnswerLatex, false),
+                          }}
+                        />
+                        。已獲得 <strong className="text-amber-400 font-mono">+{question.xpReward} XP</strong>，此題紀錄已儲存至複習庫中。
                       </span>
                     ) : (
                       <span>
-                        請檢查通分、正負號或冪次求導規則。可以點擊題目右下角的 <strong className="text-cyan-400">ℹ️ 提示資訊</strong> 查看逐步指引！
+                        請檢查通分、正負號、積分常數 + C 或冪次求導規則。可以點擊題目右下角的 <strong className="text-cyan-400">ℹ️ 提示資訊</strong> 查看逐步指引！
                       </span>
                     )}
                   </div>
@@ -496,6 +562,64 @@ export const QuizCard: React.FC<QuizCardProps> = ({
                 className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold shadow-md transition-colors cursor-pointer"
               >
                 返回作答
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Wrong Answer Confirmation Modal (Stays open until user clicks 確定 or presses Enter) */}
+      {showWrongModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wrong-answer-modal-title"
+        >
+          <div className="bg-slate-900 border border-rose-500/40 rounded-3xl max-w-md w-full p-6 shadow-2xl shadow-rose-950/50 relative">
+            <div className="flex items-start gap-3 mb-4">
+              <div className="w-11 h-11 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center border border-rose-500/30 shrink-0">
+                <XCircle className="w-6 h-6" />
+              </div>
+              <div className="flex-1">
+                <h3 id="wrong-answer-modal-title" className="text-base font-bold text-white">
+                  計算結果有微小偏差，再試算一次！
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">{question.title}</p>
+              </div>
+            </div>
+
+            {answerValue.trim() && (
+              <div className="mb-3 px-3 py-2 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-300">
+                <span className="text-slate-500">你輸入的答案：</span>
+                <span className="font-mono text-rose-300 break-all">{answerValue}</span>
+              </div>
+            )}
+
+            <p className="text-xs text-slate-300 leading-relaxed mb-5">
+              請檢查化簡步驟、正負號、分母或不定積分的積分常數 <code className="text-amber-300 font-mono">+ C</code>。若需要靈感，也可開啟 <strong className="text-cyan-400">ℹ️ 提示資訊</strong> 查看逐步引導。
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  handleDismissWrongModal();
+                  setShowHintModal(true);
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <Info className="w-3.5 h-3.5" />
+                <span>查看提示</span>
+              </button>
+
+              <button
+                ref={wrongConfirmBtnRef}
+                type="button"
+                onClick={handleDismissWrongModal}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-500/20 transition-all hover:scale-105 active:scale-95 cursor-pointer focus:outline-none focus:ring-2 focus:ring-rose-400"
+              >
+                確定 (Enter)
               </button>
             </div>
           </div>

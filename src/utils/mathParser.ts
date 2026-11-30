@@ -126,17 +126,37 @@ export function parseMarkdownWithLatex(text: string): string {
 export function normalizeMathAnswer(input: string): string {
   if (!input) return '';
 
-  return input
+  let s = input
     .trim()
     .replace(/^\$+|\$+$/g, '')
     .replace(/\s+/g, '')
+    .replace(/\\left|\\right/g, '')
+    .replace(/\\,|\\;|\\:|\\!/g, '')
     .replace(/\\cdot|\\times|\*/g, '')
-    .replace(/\^{([^{}]+)}/g, '^$1')
-    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '$1/$2')
-    .replace(/\\sqrt\{([^}]+)\}/g, 'sqrt($1)')
     .replace(/\\mathrm\{e\}/g, 'e')
     .replace(/\\frac\{d\}\{dx\}/g, 'd/dx')
-    .toLowerCase();
+    .replace(/\\arcsin|\\sin\^\{-1\}|\\sin\^-1/g, 'arcsin')
+    .replace(/\\arccos|\\cos\^\{-1\}|\\cos\^-1/g, 'arccos')
+    .replace(/\\arctan|\\tan\^\{-1\}|\\tan\^-1/g, 'arctan')
+    .replace(/\\pi\b/g, 'pi')
+    .replace(/\\(sin|cos|tan|ln|log|sec|csc|cot)\b/g, '$1');
+
+  // Normalize exponents: single char ^{2} -> ^2, multi-char ^{3/2} -> ^(3/2)
+  s = s.replace(/\^\{([^{}])\}/g, '^$1');
+  s = s.replace(/\^\{([^{}]+)\}/g, '^($1)');
+
+  // Iteratively expand innermost \sqrt{...} and \frac{...}{...} to handle nesting
+  let prev = '';
+  while (prev !== s) {
+    prev = s;
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
+    s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
+  }
+
+  // Strip redundant parens around simple single tokens in (a)/(b) -> a/b where safe for simple fractions like (1)/(2)
+  s = s.replace(/\((-?[a-zA-Z0-9]+)\)\/\(([a-zA-Z0-9]+)\)/g, '$1/$2');
+
+  return s.toLowerCase();
 }
 
 /**
